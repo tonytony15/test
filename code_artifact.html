@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>智慧鏡頭即時抓拍與配對原型</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Inter 字型 -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans TC", sans-serif;
+      background-color: #090d16;
+      color: #f1f5f9;
+      -webkit-tap-highlight-color: transparent;
+    }
+    /* 隱藏捲軸但保留捲動功能 */
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    /* 掃描瞄準框角落樣式 */
+    .reticle-corner {
+      position: absolute;
+      width: 22px;
+      height: 22px;
+      border-color: rgba(56, 189, 248, 0.9);
+      border-style: solid;
+    }
+    /* 按鈕點擊微縮效果 */
+    .btn-tap:active {
+      transform: scale(0.97);
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col bg-slate-950 text-slate-100">
+
+  <!-- 頂部狀態列 -->
+  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-3 py-2.5">
+    <div class="max-w-lg mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-2 min-w-0">
+        <span id="camDot" class="inline-block w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0"></span>
+        <span id="camStatusText" class="text-xs font-medium text-slate-300 truncate">相機未啟動</span>
+      </div>
+      <div class="flex items-center gap-2 shrink-0">
+        <span id="recBadge" class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
+          紀錄中
+        </span>
+        <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-200 border border-slate-700">
+          已存 <span id="storedCount">0</span> / 50
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <!-- 主內容區 -->
+  <main class="flex-1 w-full max-w-lg mx-auto px-3 py-3 flex flex-col gap-3">
+
+    <!-- 鏡頭預覽區 -->
+    <section class="relative w-full aspect-[4/3] bg-slate-900 rounded-2xl overflow-hidden border border-slate-800 shadow-xl">
+      <video id="video" class="w-full h-full object-cover" autoplay playsinline muted></video>
+
+      <!-- 尚未啟動相機時的提示遮罩 -->
+      <div id="videoPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center bg-slate-900/95 text-center p-5">
+        <div class="w-12 h-12 rounded-2xl bg-sky-500/15 border border-sky-500/30 flex items-center justify-center mb-3">
+          <svg class="w-6 h-6 text-sky-400" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M3 7h3l2-3h8l2 3h3a2 2 0 012 2v9a2 2 0 01-2 2H3a2 2 0 01-2-2V9a2 2 0 012-2z" />
+            <circle cx="12" cy="13" r="3.5" />
+          </svg>
+        </div>
+        <p class="text-sm font-semibold text-slate-100 mb-1">點擊下方按鈕啟動後置鏡頭</p>
+        <p class="text-xs text-slate-400 leading-relaxed max-w-xs">
+          需要透過 <span class="text-sky-300 font-medium">HTTPS</span> 網址（或 localhost）開啟，並允許 Chrome 相機權限。
+        </p>
+        <p id="camErrorMsg" class="hidden mt-3 px-3 py-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-200 text-xs leading-relaxed"></p>
+      </div>
+
+      <!-- 瞄準框覆蓋層（僅在鏡頭運作中顯示） -->
+      <div id="reticleOverlay" class="hidden pointer-events-none absolute inset-0 flex items-center justify-center">
+        <div class="relative w-3/5 h-3/5">
+          <div class="reticle-corner top-0 left-0 border-t-2 border-l-2 rounded-tl-lg"></div>
+          <div class="reticle-corner top-0 right-0 border-t-2 border-r-2 rounded-tr-lg"></div>
+          <div class="reticle-corner bottom-0 left-0 border-b-2 border-l-2 rounded-bl-lg"></div>
+          <div class="reticle-corner bottom-0 right-0 border-b-2 border-r-2 rounded-br-lg"></div>
+        </div>
+      </div>
+
+      <!-- 即時配對結果提示條 -->
+      <div id="matchToast" class="hidden absolute bottom-2.5 left-2.5 right-2.5 px-3 py-2 rounded-xl bg-slate-950/85 backdrop-blur border border-sky-500/40 text-xs font-medium text-sky-100 shadow-lg transition-all">
+        <span id="matchToastText">準備就緒</span>
+      </div>
+    </section>
+
+    <!-- 相機開關與標籤輸入列 -->
+    <section class="flex flex-col gap-2">
+      <div class="grid grid-cols-2 gap-2">
+        <button id="startCamBtn" class="btn-tap py-3 px-4 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-sm font-semibold shadow-md transition">
+          啟動相機
+        </button>
+        <button id="stopCamBtn" disabled class="btn-tap py-3 px-4 rounded-xl bg-slate-800 text-slate-400 text-sm font-semibold border border-slate-700 disabled:opacity-50 transition">
+          停止相機
+        </button>
+      </div>
+
+      <div class="flex items-center gap-2">
+        <input
+          id="labelInput"
+          type="text"
+          maxlength="30"
+          placeholder="可選標籤/備註（例如：物件A / 測試人員1）"
+          class="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+        />
+        <label class="shrink-0 flex items-center gap-1.5 px-2.5 py-2.5 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-300 select-none cursor-pointer">
+          <input id="autoLogToggle" type="checkbox" class="accent-sky-500 w-4 h-4 rounded" />
+          <span>自動(3s)</span>
+        </label>
+      </div>
+    </section>
+
+    <!-- 主要操作按鈕（拇指友善大按鈕） -->
+    <section class="grid grid-cols-2 gap-2">
+      <button id="matchNowBtn" class="btn-tap col-span-2 py-3.5 px-4 rounded-2xl bg-gradient-to-r from-sky-500 to-indigo-500 hover:from-sky-400 hover:to-indigo-400 text-white text-base font-bold shadow-lg shadow-sky-900/30 transition">
+        立即配對 / 抓拍
+      </button>
+
+      <button id="togglePauseBtn" class="btn-tap py-3 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-sm font-semibold transition">
+        暫停紀錄
+      </button>
+
+      <button id="downloadSnapBtn" class="btn-tap py-3 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 text-sm font-semibold transition">
+        手動儲存快照
+      </button>
+    </section>
+
+    <!-- 匯出與清除按鈕列 -->
+    <section class="grid grid-cols-3 gap-2">
+      <button id="exportJsonBtn" class="btn-tap py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium transition">
+        匯出 JSON
+      </button>
+      <button id="exportCsvBtn" class="btn-tap py-2.5 px-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-slate-200 border border-slate-700 text-xs font-medium transition">
+        匯出 CSV
+      </button>
+      <button id="clearAllBtn" class="btn-tap py-2.5 px-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 text-rose-300 border border-rose-500/30 text-xs font-medium transition">
+        清除紀錄
+      </button>
+    </section>
+
+    <!-- 暫存紀錄清單 -->
+    <section class="flex-1 flex flex-col bg-slate-900/70 border border-slate-800 rounded-2xl overflow-hidden min-h-[220px]">
+      <div class="px-3.5 py-2.5 border-b border-slate-800 flex items-center justify-between">
+        <h2 class="text-xs font-semibold text-slate-200 tracking-wide">暫存紀錄（瀏覽器本機）</h2>
+        <span class="text-[11px] text-slate-400">最多保留 50 筆</span>
+      </div>
+      <div id="recordsList" class="flex-1 max-h-[340px] overflow-y-auto no-scrollbar divide-y divide-slate-800/80">
+        <!-- 動態插入紀錄項目 -->
+      </div>
+      <div id="emptyState" class="py-10 text-center text-xs text-slate-500">
+        目前尚無暫存紀錄。<br />啟動相機後點擊「立即配對 / 抓拍」即可開始。
+      </div>
+    </section>
+
+    <!-- 頁尾說明 -->
+    <footer class="pt-1 pb-4 text-center text-[11px] text-slate-500 leading-relaxed">
+      所有影像縮圖與配對紀錄皆僅暫存於此手機瀏覽器本機（<code class="text-slate-400">localStorage</code>），不會自動上傳伺服器。<br />
+      如需永久保存，請使用上方按鈕手動匯出快照或紀錄檔。
+    </footer>
+  </main>
+
+  <!-- 隱藏畫布：用於抓幀、產生縮圖與計算輕量色彩指紋 -->
+  <canvas id="captureCanvas" class="hidden"></canvas>
+  <canvas id="thumbCanvas" class="hidden"></canvas>
+  <canvas id="sigCanvas" class="hidden"></canvas>
+
+  <!-- 自訂確認對話框（取代 confirm/alert） -->
+  <div id="modalOverlay" class="hidden fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="w-full max-w-xs bg-slate-900 border border-slate-700 rounded-2xl p-4 shadow-2xl">
+      <h3 id="modalTitle" class="text-sm font-bold text-slate-100 mb-1.5">確認操作</h3>
+      <p id="modalMessage" class="text-xs text-slate-300 leading-relaxed mb-4"></p>
+      <div class="flex items-center justify-end gap-2">
+        <button id="modalCancelBtn" class="hidden px-3.5 py-2 rounded-xl bg-slate-800 text-slate-300 text-xs font-medium border border-slate-700">
+          取消
+        </button>
+        <button id="modalConfirmBtn" class="px-3.5 py-2 rounded-xl bg-sky-600 text-white text-xs font-semibold">
+          確定
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      // ===== 常數設定 =====
+      const STORAGE_KEY = 'smart_cam_prototype_records_v1';
+      const MAX_RECORDS = 50;
+      const SIG_SIZE = 8; // 8x8 輕量色彩網格指紋（64*3 = 192 個數值）
+      const MATCH_THRESHOLD = 82; // 視為「相符」的相似度門檻（%）
+      const AUTO_INTERVAL_MS = 3000; // 自動紀錄間隔（3 秒）
+      const AUTO_DEDUP_COOLDOWN_MS = 10000; // 自動紀錄防重複冷卻（10 秒）
+
+      // ===== 狀態變數 =====
+      let stream = null;
+      let isPaused = false;
+      let autoTimer = null;
+      let records = [];
+      let toastTimer = null;
+      let modalConfirmCallback = null;
+
+      // ===== DOM 參照 =====
+      const video = document.getElementById('video');
+      const videoPlaceholder = document.getElementById('videoPlaceholder');
+      const reticleOverlay = document.getElementById('reticleOverlay');
+      const camDot = document.getElementById('camDot');
+      const camStatusText = document.getElementById('camStatusText');
+      const camErrorMsg = document.getElementById('camErrorMsg');
+      const recBadge = document.getElementById('recBadge');
+      const storedCount = document.getElementById('storedCount');
+      const matchToast = document.getElementById('matchToast');
+      const matchToastText = document.getElementById('matchToastText');
+
+      const startCamBtn = document.getElementById('startCamBtn');
+      const stopCamBtn = document.getElementById('stopCamBtn');
+      const labelInput = document.getElementById('labelInput');
+      const autoLogToggle = document.getElementById('autoLogToggle');
+      const matchNowBtn = document.getElementById('matchNowBtn');
+      const togglePauseBtn = document.getElementById('togglePauseBtn');
+      const downloadSnapBtn = document.getElementById('downloadSnapBtn');
+      const exportJsonBtn = document.getElementById('exportJsonBtn');
+      const exportCsvBtn = document.getElementById('exportCsvBtn');
+      const clearAllBtn = document.getElementById('clearAllBtn');
+
+      const recordsList = document.getElementById('recordsList');
+      const emptyState = document.getElementById('emptyState');
+
+      const captureCanvas = document.getElementById('captureCanvas');
+      const thumbCanvas = document.getElementById('thumbCanvas');
+      const sigCanvas = document.getElementById('sigCanvas');
+
+      const modalOverlay = document.getElementById('modalOverlay');
+      const modalTitle = document.getElementById('modalTitle');
+      const modalMessage = document.getElementById('modalMessage');
+      const modalCancelBtn = document.getElementById('modalCancelBtn');
+      const modalConfirmBtn = document.getElementById('modalConfirmBtn');
+
+      // ===== 工具函式 =====
+      /** 取得香港本地時間格式：YYYY-MM-DD HH:mm:ss */
+      function getHKTimestamp() {
+        const now = new Date();
+        const parts = new Intl.DateTimeFormat('en-GB', {
+          timeZone: 'Asia/Hong_Kong',
+          year: 'numeric',
+          month: '2-digit',
+          day: '2-digit',
+          hour: '2-digit',
+          minute: '2-digit',
+          second: '2-digit',
+          hour12: false
+        }).formatToParts(now);
+        const map = {};
+        for (const p of parts) map[p.type] = p.value;
+        return `${map.year}-${map.month}-${map.day} ${map.hour}:${map.minute}:${map.second}`;
+      }
+
+      /** 顯示畫面上的即時提示條 */
+      function showToast(text, tone = 'info') {
+        matchToastText.textContent = text;
+        matchToast.classList.remove('hidden', 'border-sky-500/40', 'border-emerald-500/40', 'border-amber-500/40', 'border-rose-500/40');
+        if (tone === 'success') matchToast.classList.add('border-emerald-500/40');
+        else if (tone === 'warn') matchToast.classList.add('border-amber-500/40');
+        else if (tone === 'error') matchToast.classList.add('border-rose-500/40');
+        else matchToast.classList.add('border-sky-500/40');
+
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          matchToast.classList.add('hidden');
+        }, 3500);
+      }
+
+      /** 自訂對話框（取代原生 alert/confirm） */
+      function showModal(title, message, onConfirm = null) {
+        modalTitle.textContent = title;
+        modalMessage.textContent = message;
+        modalConfirmCallback = onConfirm;
+        if (onConfirm) {
+          modalCancelBtn.classList.remove('hidden');
+        } else {
+          modalCancelBtn.classList.add('hidden');
+        }
+        modalOverlay.classList.remove('hidden');
+      }
+
+      function closeModal() {
+        modalOverlay.classList.add('hidden');
+        modalConfirmCallback = null;
+      }
+
+      modalCancelBtn.addEventListener('click', closeModal);
+      modalConfirmBtn.addEventListener('click', () => {
+        const cb = modalConfirmCallback;
+        closeModal();
+        if (typeof cb === 'function') cb();
+      });
+
+      // ===== localStorage 讀寫 =====
+      function loadRecords() {
+        try {
+          const raw = localStorage.getItem(STORAGE_KEY);
+          records = raw ? JSON.parse(raw) : [];
+          if (!Array.isArray(records)) records = [];
+        } catch (err) {
+          console.error('讀取紀錄失敗:', err);
+          records = [];
+        }
+        renderRecords();
+      }
+
+      function saveRecords() {
+        try {
+          // 控制上限避免超出 localStorage 配額
+          if (records.length > MAX_RECORDS) {
+            records = records.slice(0, MAX_RECORDS);
+          }
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+        } catch (err) {
+          console.error('儲存紀錄失敗:', err);
+          showToast('暫存空間已滿，建議先匯出或清除舊紀錄', 'error');
+        }
+        renderRecords();
+      }
+
+      // ===== 相機控制 =====
+      async function startCamera() {
+        camErrorMsg.classList.add('hidden');
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+          const msg = '此瀏覽器不支援相機存取，或目前不是 HTTPS 安全連線（請使用 GitHub Pages 等 HTTPS 網址開啟）。';
+          camErrorMsg.textContent = msg;
+          camErrorMsg.classList.remove('hidden');
+          showToast('無法啟動相機：需要 HTTPS', 'error');
+          return;
+        }
+
+        try {
+          // 優先使用後置鏡頭
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' } },
+            audio: false
+          });
+        } catch (err) {
+          // 回退至任何可用鏡頭
+          try {
+            stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          } catch (fallbackErr) {
+            console.error('相機開啟錯誤:', fallbackErr);
+            const isDenied = fallbackErr.name === 'NotAllowedError' || fallbackErr.name === 'PermissionDeniedError';
+            const msg = isDenied
+              ? '相機權限被拒絕，請在 Chrome 網址列設定中允許此網站使用相機。'
+              : '無法開啟相機，請確認網址為 HTTPS 且沒有其他 App 佔用鏡頭。';
+            camErrorMsg.textContent = msg;
+            camErrorMsg.classList.remove('hidden');
+            showToast('相機啟動失敗', 'error');
+            return;
+          }
+        }
+
+        video.srcObject = stream;
+        await video.play().catch(() => {});
+        videoPlaceholder.classList.add('hidden');
+        reticleOverlay.classList.remove('hidden');
+        camDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse shrink-0';
+        camStatusText.textContent = '相機運作中';
+        startCamBtn.disabled = true;
+        startCamBtn.classList.add('opacity-50');
+        stopCamBtn.disabled = false;
+        stopCamBtn.classList.remove('opacity-50');
+        showToast('相機已啟動，可開始配對或抓拍', 'success');
+      }
+
+      function stopCamera() {
+        if (stream) {
+          stream.getTracks().forEach(track => track.stop());
+          stream = null;
+        }
+        video.srcObject = null;
+        videoPlaceholder.classList.remove('hidden');
+        reticleOverlay.classList.add('hidden');
+        camDot.className = 'inline-block w-2.5 h-2.5 rounded-full bg-slate-500 shrink-0';
+        camStatusText.textContent = '相機未啟動';
+        startCamBtn.disabled = false;
+        startCamBtn.classList.remove('opacity-50');
+        stopCamBtn.disabled = true;
+        stopCamBtn.classList.add('opacity-50');
+        if (autoLogToggle.checked) {
+          autoLogToggle.checked = false;
+          stopAutoTimer();
+        }
+        showToast('相機已停止', 'info');
+      }
+
+      function isCameraReady() {
+        return !!(stream && video.videoWidth > 0 && video.videoHeight > 0);
+      }
+
+      // ===== 輕量視覺指紋與配對 =====
+      /** 從目前 video 計算 8x8 RGB 網格指紋 */
+      function computeSignature() {
+        sigCanvas.width = SIG_SIZE;
+        sigCanvas.height = SIG_SIZE;
+        const ctx = sigCanvas.getContext('2d', { willReadFrequently: true });
+        ctx.drawImage(video, 0, 0, SIG_SIZE, SIG_SIZE);
+        const data = ctx.getImageData(0, 0, SIG_SIZE, SIG_SIZE).data;
+        const sig = [];
+        for (let i = 0; i < data.length; i += 4) {
+          sig.push(data[i], data[i + 1], data[i + 2]);
+        }
+        return sig;
+      }
+
+      /** 比較兩組 RGB 指紋相似度（回傳 0~100%） */
+      function compareSignatures(sigA, sigB) {
+        if (!Array.isArray(sigA) || !Array.isArray(sigB) || sigA.length !== sigB.length || sigA.length === 0) {
+          return 0;
+        }
+        let totalDiff = 0;
+        for (let i = 0; i < sigA.length; i++) {
+          totalDiff += Math.abs(sigA[i] - sigB[i]);
+        }
+        const maxDiff = sigA.length * 255;
+        const similarity = Math.max(0, Math.min(100, Math.round((1 - totalDiff / maxDiff) * 100)));
+        return similarity;
+      }
+
+      /** 產生低體積縮圖 dataURL（避免塞爆 localStorage） */
+      function createThumbnail() {
+        const targetW = 120;
+        const ratio = video.videoHeight / video.videoWidth;
+        const targetH = Math.max(1, Math.round(targetW * ratio));
+        thumbCanvas.width = targetW;
+        thumbCanvas.height = targetH;
+        const ctx = thumbCanvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, targetW, targetH);
+        return thumbCanvas.toDataURL('image/jpeg', 0.65);
+      }
+
+      /** 執行一次抓拍與配對 */
+      function captureAndMatch(isAuto = false) {
+        if (!isCameraReady()) {
+          if (!isAuto) showToast('請先啟動相機後再進行配對', 'warn');
+          return;
+        }
+        if (isAuto && isPaused) return;
+
+        const signature = computeSignature();
+        let bestMatch = null;
+        let bestSim = 0;
+
+        for (const rec of records) {
+          if (!rec.signature) continue;
+          const sim = compareSignatures(signature, rec.signature);
+          if (sim > bestSim) {
+            bestSim = sim;
+            bestMatch = rec;
+          }
+        }
+
+        const nowMs = Date.now();
+        // 自動紀錄模式：若與最新一筆高度相似且仍在冷卻期，略過重複寫入
+        if (isAuto && bestMatch && bestSim >= MATCH_THRESHOLD) {
+          const elapsed = nowMs - (bestMatch.createdAt || 0);
+          if (elapsed < AUTO_DEDUP_COOLDOWN_MS) {
+            showToast(`自動偵測略過重複（與 ${bestMatch.label} 相似 ${bestSim}%）`, 'info');
+            return;
+          }
+        }
+
+        const userLabel = labelInput.value.trim();
+        const isMatched = bestMatch && bestSim >= MATCH_THRESHOLD;
+        const assignedLabel = userLabel || (isMatched ? bestMatch.label : `對象_${String(records.length + 1).padStart(2, '0')}`);
+        const matchResultText = isMatched
+          ? `配對相符（與 ${bestMatch.label} 相似 ${bestSim}%）`
+          : `新紀錄（最高相似 ${bestSim}%）`;
+
+        const newRecord = {
+          id: `rec_${nowMs}`,
+          createdAt: nowMs,
+          timestamp: getHKTimestamp(),
+          label: assignedLabel,
+          matched: !!isMatched,
+          similarity: bestSim,
+          matchResult: matchResultText,
+          thumbnail: createThumbnail(),
+          signature
+        };
+
+        records.unshift(newRecord);
+        saveRecords();
+
+        if (isMatched) {
+          showToast(`配對相似度: ${bestSim}% — 與 [${bestMatch.label}] 相符`, 'success');
+        } else {
+          showToast(`已建立新紀錄：[${assignedLabel}]（最高相似 ${bestSim}%）`, 'info');
+        }
+      }
+
+      // ===== 暫停與自動紀錄控制 =====
+      function updatePauseUI() {
+        if (isPaused) {
+          recBadge.textContent = '已暫停';
+          recBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/30';
+          togglePauseBtn.textContent = '繼續紀錄';
+        } else {
+          recBadge.textContent = '紀錄中';
+          recBadge.className = 'px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30';
+          togglePauseBtn.textContent = '暫停紀錄';
+        }
+      }
+
+      function startAutoTimer() {
+        stopAutoTimer();
+        autoTimer = setInterval(() => {
+          captureAndMatch(true);
+        }, AUTO_INTERVAL_MS);
+      }
+
+      function stopAutoTimer() {
+        if (autoTimer) {
+          clearInterval(autoTimer);
+          autoTimer = null;
+        }
+      }
+
+      // ===== 手動下載快照 / 匯出紀錄 =====
+      function downloadSnapshot() {
+        if (!isCameraReady()) {
+          showToast('請先啟動相機後再儲存快照', 'warn');
+          return;
+        }
+        captureCanvas.width = video.videoWidth;
+        captureCanvas.height = video.videoHeight;
+        const ctx = captureCanvas.getContext('2d');
+        ctx.drawImage(video, 0, 0, captureCanvas.width, captureCanvas.height);
+        const dataUrl = captureCanvas.toDataURL('image/jpeg', 0.9);
+        const tsFile = getHKTimestamp().replace(/[: ]/g, '-');
+        const link = document.createElement('a');
+        link.href = dataUrl;
+        link.download = `snapshot_${tsFile}.jpg`;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        showToast('已下載快照 JPG 檔案', 'success');
+      }
+
+      function triggerFileDownload(content, filename, mimeType) {
+        const blob = new Blob([content], { type: mimeType });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+
+      function exportJSON() {
+        if (records.length === 0) {
+          showToast('目前沒有可匯出的紀錄', 'warn');
+          return;
+        }
+        const cleaned = records.map(({ signature, ...rest }) => rest);
+        const tsFile = getHKTimestamp().replace(/[: ]/g, '-');
+        triggerFileDownload(JSON.stringify(cleaned, null, 2), `records_${tsFile}.json`, 'application/json;charset=utf-8');
+        showToast('已匯出 JSON 紀錄檔', 'success');
+      }
+
+      function exportCSV() {
+        if (records.length === 0) {
+          showToast('目前沒有可匯出的紀錄', 'warn');
+          return;
+        }
+        const header = ['時間(香港)', '標籤/備註', '配對狀態', '相似度(%)', '配對結果說明'];
+        const rows = records.map(r => [
+          r.timestamp,
+          r.label,
+          r.matched ? '相符' : '新紀錄',
+          r.similarity,
+          r.matchResult
+        ].map(val => `"${String(val).replace(/"/g, '""')}"`).join(','));
+        const csvContent = '\uFEFF' + [header.join(','), ...rows].join('\n');
+        const tsFile = getHKTimestamp().replace(/[: ]/g, '-');
+        triggerFileDownload(csvContent, `records_${tsFile}.csv`, 'text/csv;charset=utf-8');
+        showToast('已匯出 CSV 紀錄檔', 'success');
+      }
+
+      // ===== 渲染紀錄清單 =====
+      function renderRecords() {
+        storedCount.textContent = String(records.length);
+        recordsList.innerHTML = '';
+
+        if (records.length === 0) {
+          emptyState.classList.remove('hidden');
+          return;
+        }
+        emptyState.classList.add('hidden');
+
+        const fragment = document.createDocumentFragment();
+        records.forEach(rec => {
+          const item = document.createElement('div');
+          item.className = 'p-3 flex items-center gap-3 hover:bg-slate-800/40 transition';
+
+          const badgeClass = rec.matched
+            ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+            : 'bg-sky-500/15 text-sky-300 border-sky-500/30';
+
+          item.innerHTML = `
+            <img src="${rec.thumbnail}" alt="縮圖" class="w-16 h-12 rounded-lg object-cover bg-slate-800 border border-slate-700 shrink-0" />
+            <div class="flex-1 min-w-0">
+              <div class="flex items-center gap-1.5 mb-0.5">
+                <span class="text-xs font-semibold text-slate-100 truncate">${escapeHtml(rec.label)}</span>
+                <span class="px-1.5 py-0.5 rounded text-[10px] font-medium border ${badgeClass} shrink-0">
+                  ${rec.matched ? `相符 ${rec.similarity}%` : '新紀錄'}
+                </span>
+              </div>
+              <p class="text-[11px] text-slate-400">${escapeHtml(rec.timestamp)}</p>
+              <p class="text-[10px] text-slate-500 truncate">${escapeHtml(rec.matchResult)}</p>
+            </div>
+            <button data-delete-id="${rec.id}" class="shrink-0 p-2 rounded-lg text-slate-400 hover:text-rose-300 hover:bg-rose-500/10 transition" title="刪除此筆">
+              <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6M9 7h6m-7 0V5a1 1 0 011-1h4a1 1 0 011 1v2" />
+              </svg>
+            </button>
+          `;
+          fragment.appendChild(item);
+        });
+        recordsList.appendChild(fragment);
+      }
+
+      function escapeHtml(str) {
+        return String(str)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;');
+      }
+
+      // ===== 事件綁定 =====
+      startCamBtn.addEventListener('click', startCamera);
+      stopCamBtn.addEventListener('click', stopCamera);
+      matchNowBtn.addEventListener('click', () => captureAndMatch(false));
+
+      togglePauseBtn.addEventListener('click', () => {
+        isPaused = !isPaused;
+        updatePauseUI();
+        showToast(isPaused ? '已暫停自動紀錄，仍可手動配對' : '已恢復紀錄', isPaused ? 'warn' : 'success');
+      });
+
+      autoLogToggle.addEventListener('change', () => {
+        if (autoLogToggle.checked) {
+          if (!isCameraReady()) {
+            autoLogToggle.checked = false;
+            showToast('請先啟動相機再開啟自動紀錄', 'warn');
+            return;
+          }
+          startAutoTimer();
+          showToast('已開啟自動紀錄（每 3 秒低負載取樣）', 'info');
+        } else {
+          stopAutoTimer();
+          showToast('已關閉自動紀錄', 'info');
+        }
+      });
+
+      downloadSnapBtn.addEventListener('click', downloadSnapshot);
+      exportJsonBtn.addEventListener('click', exportJSON);
+      exportCsvBtn.addEventListener('click', exportCSV);
+
+      clearAllBtn.addEventListener('click', () => {
+        if (records.length === 0) {
+          showToast('目前沒有紀錄需要清除', 'info');
+          return;
+        }
+        showModal('清除所有暫存紀錄', '確定要清除瀏覽器本機內的所有暫存紀錄嗎？此動作無法復原。', () => {
+          records = [];
+          saveRecords();
+          showToast('已清除所有暫存紀錄', 'info');
+        });
+      });
+
+      recordsList.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-delete-id]');
+        if (!btn) return;
+        const targetId = btn.getAttribute('data-delete-id');
+        records = records.filter(r => r.id !== targetId);
+        saveRecords();
+        showToast('已刪除一筆紀錄', 'info');
+      });
+
+      // 初始化
+      updatePauseUI();
+      loadRecords();
+    })();
+  </script>
+</body>
+</html>
